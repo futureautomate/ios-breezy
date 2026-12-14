@@ -22,6 +22,12 @@ struct PrompterView: View {
                                         islandW: islandW, islandH: islandH, islandY: islandY)
             ZStack(alignment: .topLeading) {
                 background
+                if !model.expanded && !model.isLive {
+                    ScriptPreview(model: model)
+                        .frame(width: screen.width - 20)
+                        .offset(x: 10, y: geo.safeAreaInsets.top + 24)
+                        .transition(.opacity)
+                }
                 IslandStrip(model: model, speech: model.speech, cutout: cutout, screenWidth: screen.width,
                             stripHeight: stripH, fontSize: fontSize, showFit: showFit)
                 controls
@@ -117,7 +123,7 @@ private struct StatusLine: View {
 
     var body: some View {
         let f = model.follower
-        let lat = speech.lastLatencyMs.map { " · \($0) ms" } ?? ""
+        let lat = model.firstWordDelay.map { String(format: " · first words %.1fs", $0) } ?? ""
         let state = LaunchOptions.demo ? "Demo · no mic" : (speech.status.isEmpty ? "Ready" : speech.status)
         VStack(alignment: .leading, spacing: 4) {
             Text(state).font(.footnote.weight(.semibold)).foregroundStyle(Ink.ink2)
@@ -125,5 +131,32 @@ private struct StatusLine: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(Ink.ink3)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Idle screen: show what you're about to read, so the first screen isn't empty.
+private struct ScriptPreview: View {
+    @ObservedObject var model: PrompterModel
+
+    var body: some View {
+        let words = model.follower.words
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(model.language == .english ? "YOUR SCRIPT" : "आपकी स्क्रिप्ट")
+                    .font(.caption.weight(.semibold)).foregroundStyle(Ink.ink3)
+                Spacer()
+                Text("\(words.count) words · about \(max(1, Int((Double(words.count) / 140 * 60).rounded()))) s")
+                    .font(.caption.monospacedDigit()).foregroundStyle(Ink.ink3)
+            }
+            Text(words.prefix(40).map(\.text).joined(separator: " ") + (words.count > 40 ? "…" : ""))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Ink.ink)
+                .lineSpacing(4)
+                .lineLimit(5)
+            Text("Rehearse to practise, or tap record. It grows out of the island and follows your voice.")
+                .font(.footnote).foregroundStyle(Ink.ink3)
+        }
+        .padding(20)
+        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Ink.card))
     }
 }

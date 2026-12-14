@@ -15,7 +15,9 @@ struct IslandStrip: View {
 
     private var expandedRect: CGRect {
         let y: CGFloat = cutout.kind == .island ? cutout.rect.minY : 4
-        return CGRect(x: 10, y: y, width: screenWidth - 20, height: stripHeight)
+        // At the end of the script the strip shrinks to one quiet row under the island.
+        let h = model.follower.isFinished && model.isLive ? cutout.rect.maxY - y + 52 : stripHeight
+        return CGRect(x: 10, y: y, width: screenWidth - 20, height: h)
     }
     private var rect: CGRect { model.expanded ? expandedRect : cutout.rect }
     private var topRadius: CGFloat { model.expanded ? (cutout.kind == .island ? 44 : 40) : cutout.rect.height / 2 }
@@ -31,9 +33,9 @@ struct IslandStrip: View {
                 .overlay {
                     if model.expanded && model.isLive {
                         StripShape(top: topRadius, bottom: bottomRadius)
-                            .stroke(edgeColor.opacity(0.55 + 0.45 * Double(level)), lineWidth: 1.25)
-                            .shadow(color: edgeColor.opacity(reduceMotion ? 0.35 : 0.25 + 0.45 * Double(level)),
-                                    radius: reduceMotion ? 3 : 2 + 12 * level)
+                            .stroke(edgeColor.opacity(0.6 + 0.4 * Double(level)), lineWidth: 2)
+                            .shadow(color: edgeColor.opacity(reduceMotion ? 0.45 : 0.3 + 0.6 * Double(level)),
+                                    radius: reduceMotion ? 4 : 3 + 16 * level)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: level)
                             .transition(.opacity)
                     }
@@ -49,7 +51,7 @@ struct IslandStrip: View {
                     .transition(.opacity.animation(.easeOut(duration: 0.25).delay(0.15)))
             }
 
-            if model.isLive && model.expanded { cameraBorder }
+            if model.expanded && (model.isLive || model.countdown != nil) { cameraBorder }
             ripple
             if showFit {
                 RoundedRectangle(cornerRadius: cutout.rect.height / 2, style: .continuous)
@@ -66,10 +68,25 @@ struct IslandStrip: View {
     private var content: some View {
         let textTop = max(cutout.rect.maxY - expandedRect.minY + 14, 30)
         return ZStack(alignment: .top) {
-            ScriptScroller(model: model, fontSize: fontSize)
-                .padding(.top, textTop)
-                .padding(.horizontal, 22)
-                .padding(.bottom, 12)
+            if let n = model.countdown {
+                Text("\(n)")
+                    .font(.system(size: 64, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Ink.mint)
+                    .contentTransition(.numericText(countsDown: true))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, textTop - 20)
+            } else if model.follower.isFinished && model.isLive {
+                Text(model.mode == .recording ? "End of script · tap ■ to finish" : "End of script")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Ink.ink2)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, textTop - 4)
+            } else {
+                ScriptScroller(model: model, fontSize: fontSize)
+                    .padding(.top, textTop)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 12)
+            }
             sideLabels
         }
     }
@@ -77,7 +94,8 @@ struct IslandStrip: View {
     /// The space either side of the island: language on the left, state on the right.
     private var sideLabels: some View {
         let midY = cutout.rect.midY - expandedRect.minY
-        let state: (String, Color) = model.mode == .recording ? ("● REC", Ink.red)
+        let state: (String, Color) = model.countdown != nil ? ("Get ready", Ink.ink2)
+            : model.mode == .recording ? ("● REC", Ink.red)
             : model.lost ? ("Lost you", Ink.amber)
             : model.follower.isFinished ? ("Done", Ink.ink2)
             : ("Following", Ink.mint)
@@ -192,7 +210,7 @@ struct ScriptScroller: View {
                                 Text(w.text)
                                     .font(.system(size: fontSize, weight: .semibold))
                                     .foregroundStyle(color(for: w.id, cursor: f.cursor))
-                                    .id(w.id)
+                                    .id("w\(w.id)")   // string ids: Int ids collided with the paragraph ForEach
                                     .onTapGesture { model.jump(to: w.id) }
                             }
                         }
@@ -202,23 +220,29 @@ struct ScriptScroller: View {
                 .padding(.bottom, 200)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08),
-                                         .init(color: .black, location: 0.8), .init(color: .clear, location: 1)],
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0),
+                                         .init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
-            .onAppear { proxy.scrollTo(max(0, f.cursor - 1), anchor: UnitPoint(x: 0, y: 0.12)) }
+            // The line being read is always the first line, right under the lens. Said lines leave upwards.
+            .onAppear { proxy.scrollTo(anchorID(f.cursor, f.words.count), anchor: .topLeading) }
             .onChange(of: f.cursor) { _, new in
-                withAnimation(.spring(response: 0.35, dampingFraction: 1)) {
-                    proxy.scrollTo(min(max(0, new - 1), max(0, f.words.count - 1)), anchor: UnitPoint(x: 0, y: 0.12))
+                withAnimation(.spring(response: 0.4, dampingFraction: 1)) {
+                    proxy.scrollTo(anchorID(new, f.words.count), anchor: .topLeading)
                 }
             }
         }
     }
 
+    private func anchorID(_ cursor: Int, _ count: Int) -> String {
+        "w\(min(max(0, cursor), max(0, count - 1)))"
+    }
+
+    /// Lead the eye forward: the next word is marked, the next few are brightest, said words fade out.
     private func color(for i: Int, cursor: Int) -> Color {
-        if model.lost { return i < cursor ? Ink.faint : Ink.ink }
-        if i < cursor - 2 { return Ink.faint }             // said a while ago
-        if i < cursor { return Ink.mint }                  // just said
-        if i < cursor + 8 { return Ink.ink }               // coming up
+        if i < cursor { return Ink.ink.opacity(0.28) }     // already said
+        if model.lost { return Ink.ink }
+        if i == cursor { return Ink.mint }                 // say this next
+        if i < cursor + 6 { return Ink.ink }               // coming up
         return Ink.ink2
     }
 }

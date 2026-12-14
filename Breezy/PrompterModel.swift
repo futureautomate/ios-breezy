@@ -16,6 +16,12 @@ final class PrompterModel: ObservableObject {
     @Published private(set) var expanded = false
     @Published private(set) var lost = false
     @Published private(set) var rippleCount = 0
+    /// 3·2·1 shown in the strip while the recogniser warms up (hides the slow first words).
+    @Published private(set) var countdown: Int?
+    /// Seconds from "go" to the first words the recogniser returned (prototype diagnostic).
+    @Published private(set) var firstWordDelay: Double?
+    private var goAt: Date?
+    private var starting = false
     @Published var language: Language {
         didSet { guard language != oldValue else { return }; loadScript() }
     }
@@ -47,7 +53,7 @@ final class PrompterModel: ObservableObject {
     // MARK: actions
 
     func toggleRehearse() {
-        if isLive { stop() } else { Task { await startListening() } }
+        if isLive || starting { stop() } else { Task { await begin(recording: false) } }
     }
 
     func toggleRecord() {
@@ -57,17 +63,53 @@ final class PrompterModel: ObservableObject {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             return
         }
-        Task {
-            if !isLive { await startListening() }
-            guard isLive else { return }
-            await camera.start()
-            mode = .recording
-            rippleCount += 1
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if isLive {   // already rehearsing: start recording straight away
+            Task {
+                await camera.start()
+                mode = .recording
+                rippleCount += 1
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+            return
         }
+        guard !starting else { return }
+        Task { await begin(recording: true) }
+    }
+
+    /// Grow the strip, count 3·2·1 while the mic and recogniser start, then go.
+    private func begin(recording: Bool) async {
+        starting = true
+        defer { starting = false }
+        if recording { await camera.start() }
+        withAnimation(.spring(response: 0.5, dampingFraction: 1)) { expanded = true; countdown = 3 }
+        async let micReady: Void = speech.start(localeID: language.localeID)
+        for n in [3, 2, 1] {
+            withAnimation(.easeOut(duration: 0.2)) { countdown = n }
+            try? await Task.sleep(for: .milliseconds(800))
+            if !starting { break }   // Stop tapped during the countdown
+        }
+        await micReady
+        if !starting { speech.stop(); camera.stop(); return }
+        withAnimation(.easeOut(duration: 0.2)) { countdown = nil }
+        guard speech.running else {
+            camera.stop()
+            withAnimation(.spring(response: 0.5, dampingFraction: 1)) { expanded = false }
+            return
+        }
+        if follower.isFinished { follower.reset() }
+        mode = recording ? .recording : .rehearsing
+        goAt = Date()
+        firstWordDelay = nil
+        lastAdvance = Date()
+        UIApplication.shared.isIdleTimerDisabled = true
+        if recording { rippleCount += 1 }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        startLostWatch()
     }
 
     func stop() {
+        starting = false
+        countdown = nil
         speech.stop()
         camera.stop()
         tick?.invalidate(); tick = nil
@@ -110,22 +152,24 @@ final class PrompterModel: ObservableObject {
         follower = ScriptFollower(script: text)
     }
 
-    private func startListening() async {
-        await speech.start(localeID: language.localeID)
-        guard speech.running else { return }
-        mode = .rehearsing
-        lastAdvance = Date()
-        UIApplication.shared.isIdleTimerDisabled = true
-        withAnimation(.spring(response: 0.5, dampingFraction: 1)) { expanded = true }
-        startLostWatch()
-    }
-
     private func heard(_ words: [String]) {
+        if firstWordDelay == nil, let goAt { firstWordDelay = Date().timeIntervalSince(goAt) }
         var f = follower
         if f.ingest(words) {
             withAnimation(.spring(response: 0.35, dampingFraction: 1)) { follower = f }
             lastAdvance = Date()
             if lost { withAnimation(.easeOut(duration: 0.25)) { lost = false } }
+            if f.isFinished { finished() }
+        }
+    }
+
+    /// End of script: a rehearsal closes itself; a recording never stops on its own (the person may add a closing line).
+    private func finished() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        guard mode == .rehearsing else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            if mode == .rehearsing && follower.isFinished { stop() }
         }
     }
 
@@ -150,6 +194,8 @@ final class PrompterModel: ObservableObject {
         lost = LaunchOptions.lost
         expanded = !(LaunchOptions.collapsed || LaunchOptions.autogrow)
         if LaunchOptions.collapsed { mode = .idle; return }
+        if LaunchOptions.countdown { countdown = 2 }
+        if LaunchOptions.finished { follower.jump(to: follower.words.count); firstWordDelay = 0.9; return }
         follower.jump(to: 14)
         if LaunchOptions.autogrow {
             follower.jump(to: 0)

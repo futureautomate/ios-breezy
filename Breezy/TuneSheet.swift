@@ -12,6 +12,7 @@ struct TuneSheet: View {
     @Binding var showFit: Bool
 
     @State private var draft = ""
+    @State private var hindiAnalyzer = "checking…"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -55,6 +56,7 @@ struct TuneSheet: View {
                 Section("About this build") {
                     LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
                     LabeledContent("Recogniser", value: "SFSpeechRecognizer")
+                    LabeledContent("SpeechAnalyzer Hindi", value: hindiAnalyzer)
                 }
             }
             .navigationTitle("Tune")
@@ -63,6 +65,7 @@ struct TuneSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
             .onAppear { draft = model.scriptText }
+            .task { hindiAnalyzer = await SpeechSupport.hindiInfo() }
         }
     }
 

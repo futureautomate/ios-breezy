@@ -21,7 +21,7 @@ final class TapSink: @unchecked Sendable {
         for i in 0..<n { sum += ch[i] * ch[i] }
         let rms = sqrt(sum / Float(n))
         let db = 20 * log10(max(rms, 0.000_01))   // ≈ -100…0 dB
-        onLevel?(max(0, min(1, (db + 50) / 38)))  // -50 dB → 0, about -12 dB → 1
+        onLevel?(max(0, min(1, (db + 55) / 33)))  // -55 dB → 0, about -22 dB → 1 (measurement mode is quiet)
     }
 }
 
@@ -34,7 +34,6 @@ final class SpeechEngine: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var onDevice = false
     @Published private(set) var heardCount = 0
-    @Published private(set) var lastLatencyMs: Int?
 
     var onWords: (([String]) -> Void)?
 
@@ -131,7 +130,6 @@ final class SpeechEngine: ObservableObject {
             Task { @MainActor in
                 guard let self, self.running else { return }
                 if let words, !words.isEmpty {
-                    if let loud = self.lastLoudAt { self.lastLatencyMs = Int(Date().timeIntervalSince(loud) * 1000) }
                     self.heardCount = words.count
                     self.onWords?(words)
                 }
@@ -153,5 +151,23 @@ final class SpeechEngine: ObservableObject {
             try? await Task.sleep(for: .milliseconds(150))
             self?.beginTask()
         }
+    }
+}
+
+/// Prototype check: can Apple's newer SpeechAnalyzer (iOS 26+) do Hindi on the iPhone itself?
+enum SpeechSupport {
+    static func hindiInfo() async -> String {
+        if #available(iOS 26.0, *) {
+            func hasHindi(_ list: [Locale]) -> Bool {
+                list.contains { $0.identifier(.bcp47).lowercased().hasPrefix("hi") }
+            }
+            let transcriber = await SpeechTranscriber.supportedLocales
+            let installed = await SpeechTranscriber.installedLocales
+            let dictation = await DictationTranscriber.supportedLocales
+            return "Transcriber \(hasHindi(transcriber) ? "yes" : "no")"
+                + (hasHindi(installed) ? " (installed)" : "")
+                + " · Dictation \(hasHindi(dictation) ? "yes" : "no")"
+        }
+        return "needs iOS 26"
     }
 }
