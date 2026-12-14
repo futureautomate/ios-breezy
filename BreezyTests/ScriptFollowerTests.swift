@@ -1,0 +1,77 @@
+import XCTest
+@testable import Breezy
+
+final class ScriptFollowerTests: XCTestCase {
+    private let ten = "zero one two three four five six seven eight nine"
+
+    func testFollowsInOrder() {
+        var f = ScriptFollower(script: ten)
+        f.ingest(["zero"])
+        XCTAssertEqual(f.cursor, 1)
+        f.ingest(["zero", "one", "two"])
+        XCTAssertEqual(f.cursor, 3)
+    }
+
+    func testRepeatedPartialDoesNotMove() {
+        var f = ScriptFollower(script: ten)
+        f.ingest(["zero", "one"])
+        XCTAssertFalse(f.ingest(["zero", "one"]))
+        XCTAssertEqual(f.cursor, 2)
+    }
+
+    func testCatchesUpWhenWordsAreSkipped() {
+        var f = ScriptFollower(script: ten)
+        f.ingest(["four", "five", "six"])
+        XCTAssertEqual(f.cursor, 7)
+    }
+
+    func testIgnoresOffScriptTalk() {
+        var f = ScriptFollower(script: ten)
+        f.ingest(["zero", "one"])
+        f.ingest(["banana", "apple", "pizza"])
+        XCTAssertEqual(f.cursor, 2)
+    }
+
+    func testSingleCommonWordFarAheadIsIgnored() {
+        var f = ScriptFollower(script: "we will go to the park and then the shop")
+        f.ingest(["the"])
+        XCTAssertEqual(f.cursor, 0)
+    }
+
+    func testGoesBackWhenALineIsRepeated() {
+        var f = ScriptFollower(script: ten)
+        f.ingest(["four", "five", "six"])
+        XCTAssertEqual(f.cursor, 7)
+        f.ingest(["two", "three", "four"])
+        XCTAssertEqual(f.cursor, 5)
+    }
+
+    func testPunctuationAndCaseIgnored() {
+        var f = ScriptFollower(script: "Hi, I'm Tejas. This is Breezy!")
+        f.ingest(["hi", "im", "tejas"])
+        XCTAssertEqual(f.cursor, 3)
+    }
+
+    func testSmallMishearingStillMatches() {
+        var f = ScriptFollower(script: "the teleprompter follows your voice")
+        f.ingest(["the", "telepromter", "follows"])
+        XCTAssertEqual(f.cursor, 3)
+    }
+
+    func testHindiSpellingVariants() {
+        XCTAssertEqual(ScriptFollower.normalize("हूँ।"), ScriptFollower.normalize("हूं"))
+        XCTAssertEqual(ScriptFollower.normalize("नज़र"), ScriptFollower.normalize("नजर"))
+        var f = ScriptFollower(script: SampleScript.hindi)
+        f.ingest(["नमस्ते", "मैं", "तेजस", "हूं"])
+        XCTAssertEqual(f.cursor, 4)
+    }
+
+    func testParagraphsAndJump() {
+        var f = ScriptFollower(script: "one two\n\nthree four")
+        XCTAssertEqual(f.paragraphs.count, 2)
+        f.jump(to: 3)
+        XCTAssertEqual(f.cursor, 3)
+        f.jump(to: 99)
+        XCTAssertTrue(f.isFinished)
+    }
+}

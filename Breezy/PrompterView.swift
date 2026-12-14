@@ -1,0 +1,129 @@
+import SwiftUI
+
+struct PrompterView: View {
+    @StateObject private var model = PrompterModel()
+    @State private var showTune = LaunchOptions.tune
+
+    // Tune values (persisted). Island size/position are approximate until fitted on a real phone.
+    @AppStorage("tune.cutout") private var cutoutKind = Cutout.Kind.auto.rawValue
+    @AppStorage("tune.islandW") private var islandW = 126.0
+    @AppStorage("tune.islandH") private var islandH = 37.0
+    @AppStorage("tune.islandY") private var islandY = 11.0
+    @AppStorage("tune.stripH") private var stripH = 231.0
+    @AppStorage("tune.font") private var fontSize = 24.0
+    @AppStorage("tune.showFit") private var showFit = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let screen = CGSize(width: geo.size.width,
+                                height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+            let cutout = Cutout.resolve(override: Cutout.Kind(rawValue: cutoutKind) ?? .auto,
+                                        screen: screen, safeTop: geo.safeAreaInsets.top,
+                                        islandW: islandW, islandH: islandH, islandY: islandY)
+            ZStack(alignment: .topLeading) {
+                background
+                IslandStrip(model: model, speech: model.speech, cutout: cutout, screenWidth: screen.width,
+                            stripHeight: stripH, fontSize: fontSize, showFit: showFit)
+                controls
+                    .frame(width: screen.width, height: screen.height, alignment: .bottom)
+                    .padding(.bottom, geo.safeAreaInsets.bottom + 8)
+            }
+            .frame(width: screen.width, height: screen.height, alignment: .topLeading)
+            .ignoresSafeArea()
+        }
+        .background(Ink.page)
+        .sheet(isPresented: $showTune) {
+            TuneSheet(model: model, cutoutKind: $cutoutKind, islandW: $islandW, islandH: $islandH,
+                      islandY: $islandY, stripH: $stripH, fontSize: $fontSize, showFit: $showFit)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(.thinMaterial)
+        }
+    }
+
+    @ViewBuilder private var background: some View {
+        if model.camera.state == .running {
+            CameraPreview(session: model.camera.session).ignoresSafeArea()
+        } else {
+            LinearGradient(colors: [Color(hex: 0x1A1D22), Color(hex: 0x0A0B0D)], startPoint: .top, endPoint: .bottom)
+                .overlay(alignment: .center) {
+                    if model.mode == .recording || LaunchOptions.record {
+                        Text(model.camera.state == .denied ? "Camera is off. Turn it on in Settings › Breezy." : "Camera preview")
+                            .font(.footnote).foregroundStyle(Ink.faint)
+                    }
+                }
+                .ignoresSafeArea()
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 14) {
+            StatusLine(model: model, speech: model.speech)
+
+            HStack(spacing: 10) {
+                ForEach(PrompterModel.Language.allCases) { lang in
+                    Button { model.language = lang } label: {
+                        Text(lang == .english ? "English" : "हिन्दी")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 16).frame(height: 36)
+                            .foregroundStyle(model.language == lang ? Ink.page : Ink.ink2)
+                            .background(Capsule().fill(model.language == lang ? Ink.ink : Ink.control))
+                    }
+                }
+                Spacer()
+                Button { showTune = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.body.weight(.semibold)).foregroundStyle(Ink.ink2)
+                        .frame(width: 44, height: 36).background(Capsule().fill(Ink.control))
+                }
+                .accessibilityLabel("Tune and edit script")
+            }
+
+            HStack(spacing: 14) {
+                Button(action: model.toggleRehearse) {
+                    Text(model.isLive ? "Stop" : "Rehearse")
+                        .font(.headline)
+                        .foregroundStyle(Ink.page)
+                        .frame(maxWidth: .infinity).frame(height: 56)
+                        .background(Capsule().fill(Ink.ink))
+                }
+                Button(action: model.toggleRecord) {
+                    ZStack {
+                        Circle().stroke(Ink.ink.opacity(0.9), lineWidth: 3).frame(width: 64, height: 64)
+                        RoundedRectangle(cornerRadius: model.mode == .recording ? 6 : 26, style: .continuous)
+                            .fill(Ink.red)
+                            .frame(width: model.mode == .recording ? 24 : 52, height: model.mode == .recording ? 24 : 52)
+                    }
+                    .animation(.spring(response: 0.3, dampingFraction: 1), value: model.mode == .recording)
+                }
+                .accessibilityLabel(model.mode == .recording ? "Stop recording" : "Record")
+                Button(action: model.reset) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.body.weight(.semibold)).foregroundStyle(Ink.ink2)
+                        .frame(width: 56, height: 56).background(Circle().fill(Ink.control))
+                }
+                .accessibilityLabel("Back to the start of the script")
+            }
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 30, style: .continuous).fill(Ink.card.opacity(0.92)))
+        .padding(.horizontal, 10)
+    }
+}
+
+/// One line of prototype diagnostics: what the recogniser is doing.
+private struct StatusLine: View {
+    @ObservedObject var model: PrompterModel
+    @ObservedObject var speech: SpeechEngine
+
+    var body: some View {
+        let f = model.follower
+        let lat = speech.lastLatencyMs.map { " · \($0) ms" } ?? ""
+        let state = LaunchOptions.demo ? "Demo · no mic" : (speech.status.isEmpty ? "Ready" : speech.status)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(state).font(.footnote.weight(.semibold)).foregroundStyle(Ink.ink2)
+            Text("word \(min(f.cursor, f.words.count))/\(f.words.count) · heard \(speech.heardCount)\(lat) · \(model.language.localeID)")
+                .font(.caption.monospacedDigit()).foregroundStyle(Ink.ink3)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

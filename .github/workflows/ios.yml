@@ -1,0 +1,132 @@
+name: iOS — screenshots + unsigned IPA
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["research/**", "**/*.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCHEME: Breezy
+  BUNDLE_ID: com.futureautomate.breezy
+
+jobs:
+  # One job = one cloud Mac (parallel macOS jobs get stuck on GitHub capacity).
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: write          # to publish screenshots to the ci-screenshots branch
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          ids=[(k,x['udid'],x['name']) for k,v in d.items() if 'iOS' in k for x in v if x['name'] in ('iPhone 17 Pro','iPhone 16 Pro')]
+          ids=ids or [(k,x['udid'],x['name']) for k,v in d.items() if 'iOS' in k for x in v if x['name'].startswith('iPhone')]
+          print(sorted(ids)[-1][1])")
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          echo "Simulator: $UDID"
+
+      - name: Build for iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project "$SCHEME.xcodeproj" -scheme "$SCHEME" \
+            -sdk iphonesimulator -configuration Debug \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build \
+            | grep -E "error:|warning: .*\.swift|BUILD (SUCCEEDED|FAILED)" || true
+          test -d "build/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+
+      - name: Archive (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project "$SCHEME.xcodeproj" -scheme "$SCHEME" \
+            -configuration Release -sdk iphoneos -destination generic/platform=iOS \
+            -archivePath "build/$SCHEME.xcarchive" archive \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          test -d "build/$SCHEME.xcarchive/Products/Applications/$SCHEME.app"
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R "build/$SCHEME.xcarchive/Products/Applications/$SCHEME.app" Payload/
+          zip -qry "$SCHEME-unsigned.ipa" Payload
+          ls -lh "$SCHEME-unsigned.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa-unsigned
+          path: "*-unsigned.ipa"
+          retention-days: 7
+
+      - name: Unit tests (script follower)
+        run: |
+          set -o pipefail
+          xcodebuild test -project "$SCHEME.xcodeproj" -scheme "$SCHEME" \
+            -destination "id=$SIM_UDID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO 2>&1 \
+            | grep -E "Test Case .*(passed|failed)|error:|Executed [0-9]+ test|TEST (SUCCEEDED|FAILED)"
+
+      - name: Run demo screens and capture
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          UDID="$SIM_UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "build/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+          mkdir -p screenshots
+          shot () {
+            name=$1; shift
+            xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+            xcrun simctl launch "$UDID" "$BUNDLE_ID" "$@"
+            sleep 5
+            xcrun simctl io "$UDID" screenshot "screenshots/$name.png"
+          }
+          shot p1-following  -demo
+          shot p2-recording  -demo -record
+          shot p3-lost       -demo -lost
+          shot p4-hindi      -demo -hindi
+          shot p5-idle       -demo -collapsed
+          shot p6-tune       -demo -tune
+
+          # grow from the island, then follow along (video)
+          xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
+          xcrun simctl launch "$UDID" "$BUNDLE_ID" -demo -autogrow -record
+          xcrun simctl io "$UDID" recordVideo --codec h264 --force screenshots/v1-grow-follow.mp4 &
+          REC=$!
+          sleep 9
+          kill -INT $REC; wait $REC || true
+          ls -lh screenshots
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Publish screenshots to ci-screenshots branch
+        continue-on-error: true
+        run: |
+          SHA=${GITHUB_SHA::7}
+          cp -R screenshots /tmp/shots
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout -q --orphan ci-screenshots
+          git rm -rfq . && git clean -fdxq
+          cp /tmp/shots/* .
+          echo "Screenshots for $SHA" > README.txt
+          git add -A && git commit -qm "screenshots $SHA"
+          git push -fq origin HEAD:ci-screenshots

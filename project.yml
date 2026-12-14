@@ -1,0 +1,44 @@
+# XcodeGen spec — the .xcodeproj is generated from this on the cloud Mac (CI).
+# Edit this file, never a .pbxproj, when working from Windows.
+name: Breezy
+options:
+  bundleIdPrefix: com.futureautomate
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+targets:
+  Breezy:
+    type: application
+    platform: iOS
+    sources: [Breezy]
+    scheme:
+      testTargets: [BreezyTests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.futureautomate.breezy
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Breezy
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIStatusBarHidden: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Breezy listens while you speak so your script scrolls with your voice."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Breezy turns your voice into words on your iPhone to keep your place in the script."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Breezy uses the front camera so you can record yourself while reading."
+        TARGETED_DEVICE_FAMILY: "1"
+
+  BreezyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [BreezyTests]
+    dependencies:
+      - target: Breezy
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.futureautomate.breezy.tests

@@ -1,0 +1,10 @@
+# Generated on CI by XcodeGen — never commit
+*.xcodeproj/
+build/
+DerivedData/
+Payload/
+*.ipa
+screenshots/
+.DS_Store
+research/
+motion/
