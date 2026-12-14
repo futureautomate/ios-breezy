@@ -59,13 +59,11 @@ final class PrompterModel: ObservableObject {
     func toggleRecord() {
         if mode == .recording {
             mode = .rehearsing
-            camera.stop()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             return
         }
         if isLive {   // already rehearsing: start recording straight away
             Task {
-                await camera.start()
                 mode = .recording
                 rippleCount += 1
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -80,7 +78,6 @@ final class PrompterModel: ObservableObject {
     private func begin(recording: Bool) async {
         starting = true
         defer { starting = false }
-        if recording { await camera.start() }
         withAnimation(.spring(response: 0.5, dampingFraction: 1)) { expanded = true; countdown = 3 }
         async let micReady: Void = speech.start(localeID: language.localeID)
         for n in [3, 2, 1] {
@@ -89,10 +86,9 @@ final class PrompterModel: ObservableObject {
             if !starting { break }   // Stop tapped during the countdown
         }
         await micReady
-        if !starting { speech.stop(); camera.stop(); return }
+        if !starting { speech.stop(); return }
         withAnimation(.easeOut(duration: 0.2)) { countdown = nil }
         guard speech.running else {
-            camera.stop()
             withAnimation(.spring(response: 0.5, dampingFraction: 1)) { expanded = false }
             return
         }
@@ -111,7 +107,6 @@ final class PrompterModel: ObservableObject {
         starting = false
         countdown = nil
         speech.stop()
-        camera.stop()
         tick?.invalidate(); tick = nil
         mode = .idle
         lost = false
@@ -140,6 +135,17 @@ final class PrompterModel: ObservableObject {
     func restoreSample() {
         UserDefaults.standard.removeObject(forKey: "script.\(language.rawValue)")
         loadScript()
+    }
+
+    /// The camera is on for as long as this screen is showing, so framing and light can be set before recording.
+    func screenAppeared() {
+        guard !LaunchOptions.demo else { return }
+        Task { await camera.start() }
+    }
+
+    func screenDisappeared() {
+        stop()
+        camera.stop()
     }
 
     // MARK: internals

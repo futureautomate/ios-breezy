@@ -1,8 +1,10 @@
 import SwiftUI
+import UIKit
 
 struct PrompterView: View {
     @StateObject private var model = PrompterModel()
     @State private var showTune = LaunchOptions.tune
+    @Environment(\.scenePhase) private var scenePhase
 
     // Tune values (persisted). Island size/position are approximate until fitted on a real phone.
     @AppStorage("tune.cutout") private var cutoutKind = Cutout.Kind.auto.rawValue
@@ -21,13 +23,7 @@ struct PrompterView: View {
                                         screen: screen, safeTop: geo.safeAreaInsets.top,
                                         islandW: islandW, islandH: islandH, islandY: islandY)
             ZStack(alignment: .topLeading) {
-                background
-                if !model.expanded && !model.isLive {
-                    ScriptPreview(model: model)
-                        .frame(width: screen.width - 20)
-                        .offset(x: 10, y: geo.safeAreaInsets.top + 24)
-                        .transition(.opacity)
-                }
+                CameraBackground(camera: model.camera)
                 IslandStrip(model: model, speech: model.speech, cutout: cutout, screenWidth: screen.width,
                             stripHeight: stripH, fontSize: fontSize, showFit: showFit)
                 controls
@@ -38,6 +34,10 @@ struct PrompterView: View {
             .ignoresSafeArea()
         }
         .background(Ink.page)
+        .onAppear { model.screenAppeared() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.screenAppeared() } else if phase == .background { model.screenDisappeared() }
+        }
         .sheet(isPresented: $showTune) {
             TuneSheet(model: model, cutoutKind: $cutoutKind, islandW: $islandW, islandH: $islandH,
                       islandY: $islandY, stripH: $stripH, fontSize: $fontSize, showFit: $showFit)
@@ -46,23 +46,11 @@ struct PrompterView: View {
         }
     }
 
-    @ViewBuilder private var background: some View {
-        if model.camera.state == .running {
-            CameraPreview(session: model.camera.session).ignoresSafeArea()
-        } else {
-            LinearGradient(colors: [Color(hex: 0x1A1D22), Color(hex: 0x0A0B0D)], startPoint: .top, endPoint: .bottom)
-                .overlay(alignment: .center) {
-                    if model.mode == .recording || LaunchOptions.record {
-                        Text(model.camera.state == .denied ? "Camera is off. Turn it on in Settings › Breezy." : "Camera preview")
-                            .font(.footnote).foregroundStyle(Ink.faint)
-                    }
-                }
-                .ignoresSafeArea()
-        }
-    }
-
     private var controls: some View {
         VStack(spacing: 14) {
+            if !model.expanded && !model.isLive {
+                ScriptPreview(model: model).transition(.opacity)
+            }
             StatusLine(model: model, speech: model.speech)
 
             HStack(spacing: 10) {
@@ -140,7 +128,7 @@ private struct ScriptPreview: View {
 
     var body: some View {
         let words = model.follower.words
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(model.language == .english ? "YOUR SCRIPT" : "आपकी स्क्रिप्ट")
                     .font(.caption.weight(.semibold)).foregroundStyle(Ink.ink3)
@@ -149,14 +137,45 @@ private struct ScriptPreview: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(Ink.ink3)
             }
             Text(words.prefix(40).map(\.text).joined(separator: " ") + (words.count > 40 ? "…" : ""))
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Ink.ink)
-                .lineSpacing(4)
-                .lineLimit(5)
-            Text("Rehearse to practise, or tap record. It grows out of the island and follows your voice.")
-                .font(.footnote).foregroundStyle(Ink.ink3)
+                .lineSpacing(3)
+                .lineLimit(3)
         }
-        .padding(20)
-        .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Ink.card))
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Ink.raised))
     }
+}
+
+/// Live front-camera preview behind everything, on whenever this screen is showing.
+private struct CameraBackground: View {
+    @ObservedObject var camera: CameraModel
+    @Environment(\.openURL) private var openURL
+
+    @ViewBuilder var body: some View {
+        if camera.state == .running {
+            CameraPreview(session: camera.session).ignoresSafeArea()
+        } else {
+            LinearGradient(colors: [Color(hex: 0x1A1D22), Color(hex: 0x0A0B0D)], startPoint: .top, endPoint: .bottom)
+                .overlay(alignment: .center) {
+                    if camera.state == .denied {
+                        VStack(spacing: 10) {
+                            Text("Breezy can't see the camera").font(.headline).foregroundStyle(Ink.ink)
+                            Text("Allow camera access to frame yourself before you record.")
+                                .font(.footnote).foregroundStyle(Ink.ink3).multilineTextAlignment(.center)
+                            Button("Open Settings") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            }
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Ink.page)
+                            .padding(.horizontal, 18).frame(height: 40).background(Capsule().fill(Ink.ink))
+                        }
+                        .padding(.horizontal, 40)
+                    } else if camera.state == .unavailable || LaunchOptions.demo {
+                        Text("Camera preview").font(.footnote).foregroundStyle(Ink.faint)
+                    }
+                }
+                .ignoresSafeArea()
+        }
+    }
+
 }
