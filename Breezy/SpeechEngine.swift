@@ -1,7 +1,7 @@
 import AVFoundation
 import Speech
 
-/// Receives mic buffers on the audio thread: feeds the recogniser and measures loudness.
+/// Receives mic buffers from the capture session's queue: feeds the recogniser and measures loudness.
 final class TapSink: @unchecked Sendable {
     private let lock = NSLock()
     private var _request: SFSpeechAudioBufferRecognitionRequest?
@@ -12,16 +12,10 @@ final class TapSink: @unchecked Sendable {
         set { lock.lock(); _request = newValue; lock.unlock() }
     }
 
-    func handle(_ buffer: AVAudioPCMBuffer) {
-        request?.append(buffer)
-        guard let ch = buffer.floatChannelData?[0] else { return }
-        let n = Int(buffer.frameLength)
-        guard n > 0 else { return }
-        var sum: Float = 0
-        for i in 0..<n { sum += ch[i] * ch[i] }
-        let rms = sqrt(sum / Float(n))
-        let db = 20 * log10(max(rms, 0.000_01))   // ≈ -100…0 dB
-        onLevel?(max(0, min(1, (db + 55) / 33)))  // -55 dB → 0, about -22 dB → 1 (measurement mode is quiet)
+    /// `db` is the capture connection's average power (about -60 quiet room … -10 loud speech).
+    func handle(_ sample: CMSampleBuffer, db: Float) {
+        request?.appendAudioSampleBuffer(sample)
+        onLevel?(max(0, min(1, (db + 50) / 32)))   // -50 dB → 0, -18 dB → 1
     }
 }
 
@@ -37,18 +31,17 @@ final class SpeechEngine: ObservableObject {
 
     var onWords: (([String]) -> Void)?
 
-    private let audio = AVAudioEngine()
-    private let sink = TapSink()
+    nonisolated let sink = TapSink()
     private var recognizer: SFSpeechRecognizer?
     private var task: SFSpeechRecognitionTask?
     private var restartTimer: Timer?
     private var failures: [Date] = []
     private var lastLoudAt: Date?
 
-    func start(localeID: String) async {
+    /// Mic audio arrives through `sink` from the capture session (it owns the mic for recording too).
+    func start(localeID: String, micAvailable: Bool) async {
         guard !running else { return }
-        status = "Asking for the mic…"
-        guard await AVAudioApplication.requestRecordPermission() else {
+        guard micAvailable else {
             status = "Microphone is off. Turn it on in Settings › Breezy."
             return
         }
@@ -65,26 +58,8 @@ final class SpeechEngine: ObservableObject {
         }
         recognizer = rec
         onDevice = rec.supportsOnDeviceRecognition
-
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
-            try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-
-            sink.onLevel = { @Sendable [weak self] v in
-                Task { @MainActor in self?.push(level: v) }
-            }
-            let input = audio.inputNode
-            let format = input.outputFormat(forBus: 0)
-            input.removeTap(onBus: 0)
-            let sink = self.sink
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in sink.handle(buffer) }
-            audio.prepare()
-            try audio.start()
-        } catch {
-            status = "Couldn't start the mic (\(error.localizedDescription))."
-            return
+        sink.onLevel = { @Sendable [weak self] v in
+            Task { @MainActor in self?.push(level: v) }
         }
         running = true
         failures = []
@@ -99,9 +74,7 @@ final class SpeechEngine: ObservableObject {
         restartTimer?.invalidate(); restartTimer = nil
         task?.cancel(); task = nil
         sink.request?.endAudio(); sink.request = nil
-        if audio.isRunning { audio.stop() }
-        audio.inputNode.removeTap(onBus: 0)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        sink.onLevel = nil
         running = false
         level = 0
         status = ""

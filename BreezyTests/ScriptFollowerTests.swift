@@ -75,3 +75,28 @@ final class ScriptFollowerTests: XCTestCase {
         XCTAssertTrue(f.isFinished)
     }
 }
+
+final class CameraSettingsTests: XCTestCase {
+    func testDefaultsAreFront4K30AutoSave() {
+        let s = CameraSettings()
+        XCTAssertEqual(s.position, .front)
+        XCTAssertEqual(s.resolution, .uhd4K)
+        XCTAssertEqual(s.fps, 30)
+        XCTAssertTrue(s.autoSaveToPhotos)
+        XCTAssertFalse(s.mirrorFront)
+    }
+
+    func testSettingsRoundTrip() throws {
+        var s = CameraSettings()
+        s.position = .back; s.fps = 60; s.resolution = .hd1080; s.stabilization = .cinematic
+        let back = try JSONDecoder().decode(CameraSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(back, s)
+    }
+
+    func testTakeFileNameIsMovInTakesFolder() {
+        let url = TakeStore.newURL()
+        XCTAssertEqual(url.pathExtension, "mov")
+        XCTAssertEqual(url.deletingLastPathComponent().lastPathComponent, "Takes")
+        XCTAssertTrue(url.lastPathComponent.hasPrefix("Breezy "))
+    }
+}

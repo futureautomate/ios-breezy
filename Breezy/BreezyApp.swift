@@ -22,5 +22,7 @@ enum LaunchOptions {
     static var autogrow: Bool { args.contains("-autogrow") }  // start collapsed, grow after 1 s (for the video)
     static var countdown: Bool { args.contains("-countdown") }  // 3·2·1 in the strip
     static var finished: Bool { args.contains("-finished") }    // end of script
+    static var review: Bool { args.contains("-review") }        // take review sheet
+    static var cameraSettings: Bool { args.contains("-camera") } // camera settings sheet
     static var tune: Bool { args.contains("-tune") }          // open the Tune sheet
 }

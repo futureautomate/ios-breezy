@@ -4,6 +4,7 @@ import UIKit
 struct PrompterView: View {
     @StateObject private var model = PrompterModel()
     @State private var showTune = LaunchOptions.tune
+    @State private var showCamera = LaunchOptions.cameraSettings
     @Environment(\.scenePhase) private var scenePhase
 
     // Tune values (persisted). Island size/position are approximate until fitted on a real phone.
@@ -44,6 +45,16 @@ struct PrompterView: View {
                 .presentationDetents([.medium, .large])
                 .presentationBackground(.thinMaterial)
         }
+        .sheet(isPresented: $showCamera) {
+            CameraSettingsSheet(camera: model.camera)
+                .presentationDetents([.medium, .large])
+                .presentationBackground(.thinMaterial)
+        }
+        .sheet(item: $model.review) { take in
+            TakeReviewSheet(model: model, take: take)
+                .presentationDetents([.large])
+                .interactiveDismissDisabled(take.photos == .saving)
+        }
     }
 
     private var controls: some View {
@@ -51,19 +62,20 @@ struct PrompterView: View {
             if !model.expanded && !model.isLive {
                 ScriptPreview(model: model).transition(.opacity)
             }
-            StatusLine(model: model, speech: model.speech)
+            StatusLine(model: model, speech: model.speech, camera: model.camera)
 
             HStack(spacing: 10) {
                 ForEach(PrompterModel.Language.allCases) { lang in
                     Button { model.language = lang } label: {
                         Text(lang == .english ? "English" : "हिन्दी")
                             .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 16).frame(height: 36)
+                            .padding(.horizontal, 13).frame(height: 36)
                             .foregroundStyle(model.language == lang ? Ink.page : Ink.ink2)
                             .background(Capsule().fill(model.language == lang ? Ink.ink : Ink.control))
                     }
                 }
                 Spacer()
+                CameraChips(camera: model.camera) { showCamera = true }
                 Button { showTune = true } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.body.weight(.semibold)).foregroundStyle(Ink.ink2)
@@ -108,6 +120,7 @@ struct PrompterView: View {
 private struct StatusLine: View {
     @ObservedObject var model: PrompterModel
     @ObservedObject var speech: SpeechEngine
+    @ObservedObject var camera: CaptureEngine
 
     var body: some View {
         let f = model.follower
@@ -115,6 +128,9 @@ private struct StatusLine: View {
         let state = LaunchOptions.demo ? "Demo · no mic" : (speech.status.isEmpty ? "Ready" : speech.status)
         VStack(alignment: .leading, spacing: 4) {
             Text(state).font(.footnote.weight(.semibold)).foregroundStyle(Ink.ink2)
+            if let err = camera.lastError {
+                Text(err).font(.footnote.weight(.semibold)).foregroundStyle(Ink.red)
+            }
             Text("word \(min(f.cursor, f.words.count))/\(f.words.count) · heard \(speech.heardCount)\(lat) · \(model.language.localeID)")
                 .font(.caption.monospacedDigit()).foregroundStyle(Ink.ink3)
         }
@@ -149,7 +165,7 @@ private struct ScriptPreview: View {
 
 /// Live front-camera preview behind everything, on whenever this screen is showing.
 private struct CameraBackground: View {
-    @ObservedObject var camera: CameraModel
+    @ObservedObject var camera: CaptureEngine
     @Environment(\.openURL) private var openURL
 
     @ViewBuilder var body: some View {
@@ -178,4 +194,35 @@ private struct CameraBackground: View {
         }
     }
 
+}
+
+/// "4K · 30" quick chip (opens Camera settings) and the flip-camera button.
+private struct CameraChips: View {
+    @ObservedObject var camera: CaptureEngine
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: open) {
+                Text(camera.activeLabel.isEmpty ? "Camera" : camera.activeLabel)
+                    .font(.footnote.weight(.bold).monospacedDigit())
+                    .foregroundStyle(Ink.ink2)
+                    .padding(.horizontal, 10).frame(height: 36)
+                    .background(Capsule().fill(Ink.control))
+            }
+            .accessibilityLabel("Camera settings, \(camera.activeLabel)")
+            Button {
+                var s = camera.settings
+                s.position = s.position == .front ? .back : .front
+                camera.update(s)
+            } label: {
+                Image(systemName: "arrow.triangle.2.circlepath.camera")
+                    .font(.body.weight(.semibold)).foregroundStyle(Ink.ink2)
+                    .frame(width: 40, height: 36).background(Capsule().fill(Ink.control))
+            }
+            .accessibilityLabel("Switch camera")
+        }
+        .disabled(camera.isRecording)
+        .opacity(camera.isRecording ? 0.4 : 1)
+    }
 }

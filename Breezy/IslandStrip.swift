@@ -106,10 +106,19 @@ struct IslandStrip: View {
                 .padding(.horizontal, 7).frame(height: 18)
                 .background(Capsule().fill(model.language == .hindi ? Ink.amberDeep : Ink.control))
             Spacer(minLength: cutout.rect.width + 16)
-            Text(state.0)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(state.1)
-                .contentTransition(.opacity)
+            if model.mode == .recording, let start = model.camera.recordingStart {
+                TimelineView(.periodic(from: start, by: 1)) { ctx in
+                    let t = max(0, Int(ctx.date.timeIntervalSince(start)))
+                    Text("● \(t / 60):\(String(format: "%02d", t % 60))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Ink.red)
+                }
+            } else {
+                Text(state.0)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(state.1)
+                    .contentTransition(.opacity)
+            }
         }
         .padding(.horizontal, 26)
         .frame(height: 20)

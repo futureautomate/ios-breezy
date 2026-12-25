@@ -7,7 +7,7 @@ options:
     iOS: "17.0"
 settings:
   base:
-    MARKETING_VERSION: "0.2.2"
+    MARKETING_VERSION: "0.3.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
 targets:
@@ -28,9 +28,12 @@ targets:
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIStatusBarHidden: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Breezy listens while you speak so your script scrolls with your voice."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Breezy records your voice with the video and listens so your script scrolls as you speak."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Breezy turns your voice into words on your iPhone to keep your place in the script."
-        INFOPLIST_KEY_NSCameraUsageDescription: "Breezy uses the front camera so you can record yourself while reading."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Breezy uses the camera so you can frame and record yourself while reading."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Breezy adds your finished takes to Photos. It never reads your library."
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         TARGETED_DEVICE_FAMILY: "1"
 
   BreezyTests:

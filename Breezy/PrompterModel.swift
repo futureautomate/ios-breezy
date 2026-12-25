@@ -28,7 +28,10 @@ final class PrompterModel: ObservableObject {
     @Published var scriptText: String
 
     let speech = SpeechEngine()
-    let camera = CameraModel()
+    let camera = CaptureEngine()
+
+    /// The take just recorded, shown in the review sheet.
+    @Published var review: Take?
 
     private var lastAdvance = Date()
     private var tick: Timer?
@@ -43,6 +46,11 @@ final class PrompterModel: ObservableObject {
         scriptText = text
         follower = ScriptFollower(script: text)
         speech.onWords = { [weak self] words in self?.heard(words) }
+        let sink = speech.sink
+        camera.onAudio = { @Sendable sample, db in sink.handle(sample, db: db) }
+        if LaunchOptions.review {
+            review = Take(url: URL(fileURLWithPath: "/tmp/demo.mov"), photos: .saved)
+        }
 
         if LaunchOptions.demo { startDemo() }
     }
@@ -58,28 +66,57 @@ final class PrompterModel: ObservableObject {
 
     func toggleRecord() {
         if mode == .recording {
-            mode = .rehearsing
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            Task { await finishTake(keepListening: true) }
             return
         }
-        if isLive {   // already rehearsing: start recording straight away
-            Task {
-                mode = .recording
-                rippleCount += 1
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-            return
-        }
+        if isLive { startTake(); return }   // already rehearsing: record straight away
         guard !starting else { return }
         Task { await begin(recording: true) }
+    }
+
+    private func startTake() {
+        guard camera.state == .running else { return }
+        camera.startRecording()
+        mode = .recording
+        rippleCount += 1
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// Stops the file, then shows the review sheet and (if on) adds it to Photos.
+    private func finishTake(keepListening: Bool) async {
+        guard camera.isRecording else { return }
+        if mode == .recording { mode = keepListening && speech.running ? .rehearsing : .idle }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        guard let url = await camera.stopRecording() else { return }
+        review = Take(url: url)
+        if camera.settings.autoSaveToPhotos { await saveReviewToPhotos() }
+    }
+
+    func saveReviewToPhotos() async {
+        guard let take = review, take.photos != .saving, take.photos != .saved else { return }
+        review?.photos = .saving
+        let result = await TakeStore.saveToPhotos(take.url)
+        guard review?.id == take.id else { return }
+        switch result {
+        case .saved: review?.photos = .saved
+        case .denied: review?.photos = .denied
+        case .failed(let m): review?.photos = .failed(m)
+        }
+    }
+
+    /// Removes Breezy's own copy. A copy already in Photos stays there.
+    func deleteReview() {
+        if let take = review { try? FileManager.default.removeItem(at: take.url) }
+        review = nil
     }
 
     /// Grow the strip, count 3·2·1 while the mic and recogniser start, then go.
     private func begin(recording: Bool) async {
         starting = true
         defer { starting = false }
+        await camera.start()   // owns the mic; no-op when already running
         withAnimation(.spring(response: 0.5, dampingFraction: 1)) { expanded = true; countdown = 3 }
-        async let micReady: Void = speech.start(localeID: language.localeID)
+        async let micReady: Void = speech.start(localeID: language.localeID, micAvailable: camera.micAvailable)
         for n in [3, 2, 1] {
             withAnimation(.easeOut(duration: 0.2)) { countdown = n }
             try? await Task.sleep(for: .milliseconds(800))
@@ -93,17 +130,17 @@ final class PrompterModel: ObservableObject {
             return
         }
         if follower.isFinished { follower.reset() }
-        mode = recording ? .recording : .rehearsing
+        mode = .rehearsing
         goAt = Date()
         firstWordDelay = nil
         lastAdvance = Date()
         UIApplication.shared.isIdleTimerDisabled = true
-        if recording { rippleCount += 1 }
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if recording { startTake() } else { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
         startLostWatch()
     }
 
     func stop() {
+        if camera.isRecording { Task { await finishTake(keepListening: false) } }
         starting = false
         countdown = nil
         speech.stop()
@@ -143,9 +180,13 @@ final class PrompterModel: ObservableObject {
         Task { await camera.start() }
     }
 
+    /// Leaving the app finishes and keeps the take; nothing is lost.
     func screenDisappeared() {
-        stop()
-        camera.stop()
+        Task {
+            if camera.isRecording { await finishTake(keepListening: false) }
+            stop()
+            camera.stop()
+        }
     }
 
     // MARK: internals
@@ -227,4 +268,11 @@ final class PrompterModel: ObservableObject {
             }
         }
     }
+}
+
+struct Take: Identifiable {
+    enum Photos: Equatable { case notSaved, saving, saved, denied, failed(String) }
+    let id = UUID()
+    let url: URL
+    var photos: Photos = .notSaved
 }

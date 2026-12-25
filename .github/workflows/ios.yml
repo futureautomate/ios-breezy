@@ -71,7 +71,7 @@ jobs:
           path: "*-unsigned.ipa"
           retention-days: 7
 
-      - name: Unit tests (script follower)
+      - name: Unit tests (script follower, camera settings)
         run: |
           set -o pipefail
           xcodebuild test -project "$SCHEME.xcodeproj" -scheme "$SCHEME" \
@@ -102,6 +102,8 @@ jobs:
           shot p6-tune       -demo -tune
           shot p7-countdown  -demo -record -countdown
           shot p8-finished   -demo -record -finished
+          shot p9-camera     -demo -collapsed -camera
+          shot p10-review    -demo -collapsed -review
 
           # grow from the island, then follow along (video)
           xcrun simctl terminate "$UDID" "$BUNDLE_ID" 2>/dev/null || true
