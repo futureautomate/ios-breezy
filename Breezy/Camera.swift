@@ -2,19 +2,38 @@ import AVFoundation
 import Photos
 import SwiftUI
 import UIKit
+import VideoToolbox
 
 /// What the person picks in Camera settings. Stored as JSON in UserDefaults.
 struct CameraSettings: Codable, Equatable {
     enum Position: String, Codable, CaseIterable { case front, back }
     enum Resolution: String, Codable, CaseIterable { case uhd4K, hd1080 }
-    enum Stabilization: String, Codable, CaseIterable { case off, standard, cinematic }
+    enum Stabilization: String, Codable, CaseIterable { case auto, off, standard, cinematic }
 
     var position: Position = .front
     var resolution: Resolution = .uhd4K
     var fps: Int = 30
-    var stabilization: Stabilization = .standard
+    var stabilization: Stabilization = .auto
+    var hdr = true                   // 10-bit HLG / Dolby Vision, like the Camera app
+    var stereo = true
     var mirrorFront = false          // saved video reads like the real world (text not backwards)
     var autoSaveToPhotos = true
+
+    init() {}
+
+    // Tolerant decoding: settings saved by an older build keep working when fields are added.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = CameraSettings()
+        position = (try? c.decode(Position.self, forKey: .position)) ?? d.position
+        resolution = (try? c.decode(Resolution.self, forKey: .resolution)) ?? d.resolution
+        fps = (try? c.decode(Int.self, forKey: .fps)) ?? d.fps
+        stabilization = (try? c.decode(Stabilization.self, forKey: .stabilization)) ?? d.stabilization
+        hdr = (try? c.decode(Bool.self, forKey: .hdr)) ?? d.hdr
+        stereo = (try? c.decode(Bool.self, forKey: .stereo)) ?? d.stereo
+        mirrorFront = (try? c.decode(Bool.self, forKey: .mirrorFront)) ?? d.mirrorFront
+        autoSaveToPhotos = (try? c.decode(Bool.self, forKey: .autoSaveToPhotos)) ?? d.autoSaveToPhotos
+    }
 
     static let key = "camera.settings"
     static func load() -> CameraSettings {
@@ -37,6 +56,10 @@ final class CaptureEngine: NSObject, ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var recordingStart: Date?
     @Published private(set) var activeLabel = ""                       // "4K · 30"
+    @Published private(set) var hdrActive = false
+    @Published private(set) var hdrSupported = false
+    @Published private(set) var stereoActive = false
+    @Published private(set) var stabilizationActive = ""
     @Published private(set) var supported: [CameraSettings.Resolution: [Int]] = [:]
     @Published private(set) var lastError: String?
     @Published private(set) var settings = CameraSettings.load()
@@ -47,7 +70,9 @@ final class CaptureEngine: NSObject, ObservableObject {
     private let videoOut = AVCaptureVideoDataOutput()
     private let audioOut = AVCaptureAudioDataOutput()
     private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
     private var configured = false
+    private var recordingHDR = false   // dataQueue: HDR state captured when a take starts
 
     /// Called on the capture queue with every mic buffer and its loudness in dB.
     var onAudio: ((CMSampleBuffer, Float) -> Void)?
@@ -92,6 +117,7 @@ final class CaptureEngine: NSObject, ObservableObject {
     private func configureAndRun(mic: Bool) -> Bool {
         if !configured {
             session.automaticallyConfiguresApplicationAudioSession = false
+            session.automaticallyConfiguresCaptureDeviceForWideColor = false   // we pick SDR or HLG ourselves
             let audio = AVAudioSession.sharedInstance()
             try? audio.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth])
             try? audio.setAllowHapticsAndSystemSoundsDuringRecording(true)
@@ -101,9 +127,9 @@ final class CaptureEngine: NSObject, ObservableObject {
             if mic, let dev = AVCaptureDevice.default(for: .audio),
                let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) {
                 session.addInput(input)
+                audioInput = input
             }
             videoOut.alwaysDiscardsLateVideoFrames = true
-            videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
             videoOut.setSampleBufferDelegate(self, queue: dataQueue)
             audioOut.setSampleBufferDelegate(self, queue: dataQueue)
             if session.canAddOutput(videoOut) { session.addOutput(videoOut) }
@@ -133,7 +159,7 @@ final class CaptureEngine: NSObject, ObservableObject {
 
         var sup: [CameraSettings.Resolution: [Int]] = [:]
         for r in CameraSettings.Resolution.allCases {
-            sup[r] = [24, 30, 60].filter { Self.format(dev, r, $0) != nil }
+            sup[r] = [24, 30, 60].filter { Self.format(dev, r, $0, hdr: false) != nil }
         }
         // Fall back to the nearest thing this camera can do.
         var res = s.resolution, fps = s.fps
@@ -141,8 +167,16 @@ final class CaptureEngine: NSObject, ObservableObject {
             if let f = sup[res]?.last(where: { $0 <= fps }) ?? sup[res]?.first { fps = f }
             else { res = .hd1080; fps = sup[.hd1080]?.last(where: { $0 <= fps }) ?? 30 }
         }
-        if let fmt = Self.format(dev, res, fps), (try? dev.lockForConfiguration()) != nil {
+        let hdrFormat = Self.format(dev, res, fps, hdr: true)
+        let useHDR = s.hdr && hdrFormat != nil
+        let chosen = useHDR ? hdrFormat : Self.format(dev, res, fps, hdr: false)
+        if let fmt = chosen, (try? dev.lockForConfiguration()) != nil {
             dev.activeFormat = fmt
+            if useHDR, fmt.supportedColorSpaces.contains(.HLG_BT2020) {
+                dev.activeColorSpace = .HLG_BT2020
+            } else if fmt.supportedColorSpaces.contains(.sRGB) {
+                dev.activeColorSpace = .sRGB
+            }
             let d = CMTime(value: 1, timescale: CMTimeScale(fps))
             dev.activeVideoMinFrameDuration = d
             dev.activeVideoMaxFrameDuration = d
@@ -152,40 +186,73 @@ final class CaptureEngine: NSObject, ObservableObject {
             dev.unlockForConfiguration()
         }
 
+        videoOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String:
+            useHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+
+        var stereo = false
+        if let a = audioInput {
+            if s.stereo, a.isMultichannelAudioModeSupported(.stereo) {
+                a.multichannelAudioMode = .stereo
+                stereo = true
+            } else {
+                a.multichannelAudioMode = .none
+            }
+            if #available(iOS 18.0, *), a.isWindNoiseRemovalSupported { a.isWindNoiseRemovalEnabled = true }
+        }
+
+        var stabName = "Off"
         if let conn = videoOut.connection(with: .video) {
             if conn.isVideoRotationAngleSupported(90) { conn.videoRotationAngle = 90 }   // portrait file
             if conn.isVideoMirroringSupported {
                 conn.automaticallyAdjustsVideoMirroring = false
                 conn.isVideoMirrored = position == .front && s.mirrorFront
             }
-            if conn.isVideoStabilizationSupported {
-                switch s.stabilization {
-                case .off: conn.preferredVideoStabilizationMode = .off
-                case .standard: conn.preferredVideoStabilizationMode = .standard
-                case .cinematic: conn.preferredVideoStabilizationMode = .cinematic
-                }
+            if conn.isVideoStabilizationSupported, let fmt = chosen {
+                let mode = Self.stabilization(s.stabilization, fmt)
+                conn.preferredVideoStabilizationMode = mode.0
+                stabName = mode.1
             }
         }
 
-        let label = "\(res == .uhd4K ? "4K" : "HD") · \(fps)"
+        let label = "\(res == .uhd4K ? "4K" : "HD") · \(fps)\(useHDR ? " · HDR" : "")"
+        let hdrOK = hdrFormat != nil || Self.format(dev, res, 30, hdr: true) != nil
         DispatchQueue.main.async {
             self.supported = sup
             self.activeLabel = label
+            self.hdrActive = useHDR
+            self.hdrSupported = hdrOK
+            self.stereoActive = stereo
+            self.stabilizationActive = stabName
         }
         return true
     }
 
-    /// 16:9 8-bit format at the asked size that can run at `fps`. 10-bit HDR formats are skipped on purpose (SDR files play everywhere).
-    static func format(_ dev: AVCaptureDevice, _ r: CameraSettings.Resolution, _ fps: Int) -> AVCaptureDevice.Format? {
+    /// Strongest stabilisation this format supports, for "Auto"; otherwise the one asked for if supported.
+    static func stabilization(_ want: CameraSettings.Stabilization, _ f: AVCaptureDevice.Format) -> (AVCaptureVideoStabilizationMode, String) {
+        var ladder: [(AVCaptureVideoStabilizationMode, String)] = []
+        switch want {
+        case .off: return (.off, "Off")
+        case .standard: ladder = [(.standard, "Standard")]
+        case .cinematic: ladder = [(.cinematic, "Cinematic"), (.standard, "Standard")]
+        case .auto:
+            if #available(iOS 18.0, *) { ladder.append((.cinematicExtendedEnhanced, "Enhanced")) }
+            ladder += [(.cinematicExtended, "Cinematic+"), (.cinematic, "Cinematic"), (.standard, "Standard")]
+        }
+        return ladder.first { f.isVideoStabilizationModeSupported($0.0) } ?? (.off, "Off")
+    }
+
+    /// 16:9 format at the asked size that can run at `fps`: 8-bit SDR, or 10-bit with HLG for HDR.
+    static func format(_ dev: AVCaptureDevice, _ r: CameraSettings.Resolution, _ fps: Int, hdr: Bool) -> AVCaptureDevice.Format? {
         let width: Int32 = r == .uhd4K ? 3840 : 1920
         let candidates = dev.formats.filter { f in
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
             let eightBit = sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            let tenBitHLG = sub == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange && f.supportedColorSpaces.contains(.HLG_BT2020)
             let rateOK = f.videoSupportedFrameRateRanges.contains {
                 $0.maxFrameRate >= Double(fps) - 0.01 && $0.minFrameRate <= Double(fps) + 0.01
             }
-            return d.width == width && d.height == width * 9 / 16 && eightBit && rateOK
+            return d.width == width && d.height == width * 9 / 16 && (hdr ? tenBitHLG : eightBit) && rateOK
         }
         return candidates.first(where: { !$0.isVideoBinned }) ?? candidates.first
     }
@@ -199,7 +266,9 @@ final class CaptureEngine: NSObject, ObservableObject {
         isRecording = true
         recordingStart = Date()
         lastError = nil
+        let hdr = hdrActive
         dataQueue.async {
+            self.recordingHDR = hdr
             self.fileURL = url
             self.writer = nil
             self.writing = false
@@ -252,6 +321,17 @@ final class CaptureEngine: NSObject, ObservableObject {
             ?? [AVVideoCodecKey: AVVideoCodecType.hevc]
         vs[AVVideoWidthKey] = CVPixelBufferGetWidth(px)
         vs[AVVideoHeightKey] = CVPixelBufferGetHeight(px)
+        if recordingHDR {
+            vs[AVVideoColorPropertiesKey] = [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+            ]
+            var comp = vs[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+            comp[kVTCompressionPropertyKey_ProfileLevel as String] = kVTProfileLevel_HEVC_Main10_AutoLevel
+            comp[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_Auto  // Dolby Vision metadata
+            vs[AVVideoCompressionPropertiesKey] = comp
+        }
         let v = AVAssetWriterInput(mediaType: .video, outputSettings: vs)
         v.expectsMediaDataInRealTime = true
         guard w.canAdd(v) else { fail("Video format not supported."); return }

@@ -22,7 +22,7 @@ struct CameraSettingsSheet: View {
                     Text("Front keeps the script next to the lens. Back gives the best image, but you can't read the script while facing it.")
                 }
 
-                Section("Quality") {
+                Section {
                     Picker("Resolution", selection: binding(\.resolution)) {
                         ForEach(CameraSettings.Resolution.allCases, id: \.self) { r in
                             Text(r == .uhd4K ? "4K" : "1080p").tag(r)
@@ -39,12 +39,25 @@ struct CameraSettingsSheet: View {
                         Text("This camera can't do that. Recording at \(camera.activeLabel) instead.")
                             .font(.footnote).foregroundStyle(.orange)
                     }
+                    Toggle("HDR (Dolby Vision)", isOn: binding(\.hdr))
+                        .disabled(!camera.hdrSupported)
                     Picker("Stabilisation", selection: binding(\.stabilization)) {
+                        Text("Auto").tag(CameraSettings.Stabilization.auto)
                         Text("Off").tag(CameraSettings.Stabilization.off)
                         Text("Standard").tag(CameraSettings.Stabilization.standard)
                         Text("Cinematic").tag(CameraSettings.Stabilization.cinematic)
                     }
-                    LabeledContent("Recording at", value: "\(camera.activeLabel) fps · HEVC")
+                    LabeledContent("Recording at", value: "\(camera.activeLabel) · HEVC")
+                    LabeledContent("Stabilisation in use", value: camera.stabilizationActive)
+                } header: {
+                    Text("Quality")
+                } footer: {
+                    Text("HDR looks best on iPhone screens. If an editing app shows washed-out colours, turn HDR off.")
+                }
+
+                Section("Sound") {
+                    Toggle("Stereo", isOn: binding(\.stereo))
+                    LabeledContent("Recording", value: camera.micAvailable ? (camera.stereoActive ? "Stereo · wind reduction" : "Mono") : "No microphone access")
                 }
 
                 Section {

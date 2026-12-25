@@ -100,3 +100,19 @@ final class CameraSettingsTests: XCTestCase {
         XCTAssertTrue(url.lastPathComponent.hasPrefix("Breezy "))
     }
 }
+
+final class CameraSettingsUpgradeTests: XCTestCase {
+    func testOldSettingsWithoutNewFieldsStillLoad() throws {
+        let old = #"{"position":"back","resolution":"hd1080","fps":60,"stabilization":"standard","mirrorFront":true,"autoSaveToPhotos":false}"#
+        let s = try JSONDecoder().decode(CameraSettings.self, from: Data(old.utf8))
+        XCTAssertEqual(s.position, .back)
+        XCTAssertEqual(s.fps, 60)
+        XCTAssertTrue(s.mirrorFront)
+        XCTAssertTrue(s.hdr)       // new fields get their defaults
+        XCTAssertTrue(s.stereo)
+    }
+
+    func testDefaultStabilisationIsAuto() {
+        XCTAssertEqual(CameraSettings().stabilization, .auto)
+    }
+}
