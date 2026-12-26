@@ -190,14 +190,14 @@ final class CaptureEngine: NSObject, ObservableObject {
             useHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
 
         var stereo = false
-        if let a = audioInput {
+        if let a = audioInput, #available(iOS 18.0, *) {   // stereo capture + wind removal need iOS 18
             if s.stereo, a.isMultichannelAudioModeSupported(.stereo) {
                 a.multichannelAudioMode = .stereo
                 stereo = true
             } else {
                 a.multichannelAudioMode = .none
             }
-            if #available(iOS 18.0, *), a.isWindNoiseRemovalSupported { a.isWindNoiseRemovalEnabled = true }
+            if a.isWindNoiseRemovalSupported { a.isWindNoiseRemovalEnabled = true }
         }
 
         var stabName = "Off"
