@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false   # a new push waits; it never kills a build that is running
 
 env:
   SCHEME: Breezy

@@ -1,0 +1,31 @@
+name: Retry when no Mac was free
+
+# GitHub marks a run "failed" with zero steps when no macOS runner picked it up.
+# That isn't a code error, so re-run it automatically (up to 3 extra attempts).
+on:
+  workflow_run:
+    workflows: ["iOS — screenshots + unsigned IPA"]
+    types: [completed]
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run if no step ever ran
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          STEPS=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" --jq '[.jobs[].steps | length] | add // 0')
+          echo "Steps that ran: $STEPS"
+          if [ "$STEPS" = "0" ]; then
+            sleep 120
+            gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun"
+            echo "Re-run requested"
+          else
+            echo "Real failure (steps ran) - not retrying"
+          fi
